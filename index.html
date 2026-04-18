@@ -1,0 +1,320 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>Hotline Canvas: Mobile Edition</title>
+    <style>
+        body { margin: 0; background: #000; overflow: hidden; font-family: 'Arial Black', sans-serif; touch-action: none; }
+        canvas { display: block; background: #111; }
+        
+        /* Интерфейс */
+        #ui { position: absolute; top: 10px; left: 10px; color: #0f0; font-size: 16px; pointer-events: none; z-index: 50; text-shadow: 2px 2px #000; }
+        #highscore-ui { color: #ffeb3b; font-size: 14px; opacity: 0.8; }
+        #weapon-info { color: #ff00ff; font-size: 18px; margin-bottom: 2px; }
+        
+        /* Стили меню и смерти */
+        #menu, #death-screen {
+            position: absolute; top: 0; left: 0; width: 100%; height: 100%;
+            display: flex; flex-direction: column; justify-content: center;
+            align-items: center; background: #000; color: #fff; z-index: 100; text-align: center;
+        }
+        #death-screen { display: none; background: rgba(255, 0, 0, 0.4); backdrop-filter: blur(5px); }
+        
+        .btn { padding: 15px 40px; font-size: 20px; background: transparent; border: 3px solid #fff; color: #fff; cursor: pointer; text-transform: uppercase; margin-top: 20px; }
+        
+        /* Мобильные контроллеры */
+        .joystick-container {
+            position: absolute; bottom: 40px; width: 120px; height: 120px;
+            background: rgba(255, 255, 255, 0.1); border-radius: 50%;
+            border: 2px solid rgba(255, 255, 255, 0.3); touch-action: none; z-index: 60;
+        }
+        #move-joystick { left: 30px; }
+        #aim-zone { right: 30px; display: flex; justify-content: center; align-items: center; color: rgba(255,255,255,0.2); font-size: 12px; }
+        .stick {
+            position: absolute; top: 50%; left: 50%; width: 50px; height: 50px;
+            background: rgba(255, 255, 255, 0.5); border-radius: 50%;
+            transform: translate(-50%, -50%); pointer-events: none;
+        }
+        #swap-btn {
+            position: absolute; bottom: 180px; right: 40px; width: 60px; height: 60px;
+            background: rgba(255, 0, 255, 0.3); border: 2px solid #ff00ff; border-radius: 10px;
+            color: #fff; display: flex; justify-content: center; align-items: center; z-index: 60;
+        }
+
+        @keyframes pulse-gold { 0% { transform: scale(1); } 50% { transform: scale(1.1); } 100% { transform: scale(1); } }
+        .new-record { animation: pulse-gold 0.5s infinite; color: #ffeb3b; }
+    </style>
+</head>
+<body>
+
+    <div id="menu">
+        <h1 style="color: #ff00ff; font-size: 40px; text-shadow: 3px 3px #0ff;">HOTLINE CANVAS</h1>
+        <div id="highscore-display" style="color: #ffeb3b;">BEST WAVE: 0</div>
+        <button class="btn" onclick="initGame()">В БОЙ</button>
+    </div>
+
+    <div id="ui" style="display:none;">
+        <div id="highscore-ui">BEST: <span id="best-num">0</span></div>
+        <div id="weapon-info">ОРУЖИЕ: <span id="cur-weapon">PISTOL</span></div>
+        ВОЛНА: <span id="wave-num">0</span> | ПАТРОНЫ: <span id="ammo-count">10</span>
+    </div>
+
+    <div id="mobile-controls" style="display: none;">
+        <div id="move-joystick" class="joystick-container"><div class="stick" id="move-stick"></div></div>
+        <div id="aim-zone" class="joystick-container">TAP TO SHOOT<div class="stick" id="aim-stick"></div></div>
+        <div id="swap-btn">Q</div>
+    </div>
+
+    <div id="death-screen">
+        <h1>ТЫ ПОГИБ</h1>
+        <p id="final-stats"></p>
+        <button class="btn" onclick="location.reload()">ЕЩЕ РАЗ</button>
+    </div>
+
+    <canvas id="gameCanvas"></canvas>
+
+<script>
+const canvas = document.getElementById('gameCanvas');
+const ctx = canvas.getContext('2d');
+let w, h;
+function resize() {
+    w = canvas.width = window.innerWidth;
+    h = canvas.height = window.innerHeight;
+}
+window.addEventListener('resize', resize);
+resize();
+
+let highscore = localStorage.getItem('hc_highscore') || 0;
+document.getElementById('best-num').innerText = highscore;
+document.getElementById('highscore-display').innerText = "BEST WAVE: " + highscore;
+
+let gameState = 'MENU';
+let wave = 0, ammo = 10;
+let enemies = [], bullets = [], bloodSpots = [], ammoPickups = [];
+const keys = {};
+let mouse = { x: 0, y: 0 };
+let shakeTime = 0, flashAlpha = 0, hueOverlay = 0;
+const camera = { x: 0, y: 0 };
+
+// Переменные джойстика
+let moveDir = { x: 0, y: 0 };
+let isMobile = ('ontouchstart' in window);
+
+const weapons = {
+    PISTOL: { type: 'ranged', name: 'PISTOL', color: '#fff' },
+    AXE: { type: 'melee', name: 'AXE', color: '#ff0000' }
+};
+let currentWeapon = 'PISTOL';
+const player = { x: 1000, y: 1000, size: 30, speed: 7, angle: 0, color: '#00ff44' };
+const walls = [
+    { x: 0, y: 0, w: 2000, h: 40 }, { x: 0, y: 0, w: 40, h: 2000 },
+    { x: 0, y: 1960, w: 2000, h: 40 }, { x: 1960, y: 0, w: 40, h: 2000 },
+    { x: 600, y: 600, w: 800, h: 40 }
+];
+
+function initGame() {
+    gameState = 'PLAYING';
+    document.getElementById('menu').style.display = 'none';
+    document.getElementById('ui').style.display = 'block';
+    if (isMobile) document.getElementById('mobile-controls').style.display = 'block';
+    spawnWave();
+    requestAnimationFrame(gameLoop);
+}
+
+function spawnWave() {
+    wave++;
+    document.getElementById('wave-num').innerText = wave;
+    if (wave > highscore) document.getElementById('wave-num').classList.add('new-record');
+    for(let i = 0; i < 3 + wave; i++) {
+        enemies.push({ x: Math.random()*1800+100, y: Math.random()*1800+100, size: 30, speed: 3.5 + (wave*0.1), alive: true });
+    }
+}
+
+function fire() {
+    if (currentWeapon === 'PISTOL' && ammo > 0) {
+        ammo--;
+        bullets.push({ 
+            x: player.x, y: player.y, 
+            vx: Math.cos(player.angle)*28, vy: Math.sin(player.angle)*28, 
+            life: 35 
+        });
+        shakeTime = 12; flashAlpha = 0.25;
+        document.getElementById('ammo-count').innerText = ammo;
+    } else if (currentWeapon === 'AXE') {
+        shakeTime = 5;
+        enemies.forEach(en => {
+            if (en.alive && Math.hypot(player.x - en.x, player.y - en.y) < 80) killEnemy(en);
+        });
+    }
+}
+
+function killEnemy(en) {
+    en.alive = false;
+    for(let k=0; k<8; k++) bloodSpots.push({ x: en.x + Math.random()*20-10, y: en.y + Math.random()*20-10, r: Math.random()*15+5 });
+    if (Math.random() > 0.4) ammoPickups.push({ x: en.x, y: en.y });
+}
+
+// ОБРАБОТКА МОБИЛЬНОГО УПРАВЛЕНИЯ
+const moveJoystick = document.getElementById('move-joystick');
+const moveStick = document.getElementById('move-stick');
+const aimZone = document.getElementById('aim-zone');
+const swapBtn = document.getElementById('swap-btn');
+
+function handleJoystick(e, stick, callback) {
+    const rect = moveJoystick.getBoundingClientRect();
+    const touch = e.touches[0];
+    const centerX = rect.left + rect.width / 2;
+    const centerY = rect.top + rect.height / 2;
+    const dx = touch.clientX - centerX;
+    const dy = touch.clientY - centerY;
+    const dist = Math.min(Math.hypot(dx, dy), 50);
+    const angle = Math.atan2(dy, dx);
+    
+    const moveX = Math.cos(angle) * dist;
+    const moveY = Math.sin(angle) * dist;
+    
+    stick.style.transform = `translate(calc(-50% + ${moveX}px), calc(-50% + ${moveY}px))`;
+    callback(moveX / 50, moveY / 50);
+}
+
+moveJoystick.addEventListener('touchstart', e => e.preventDefault());
+moveJoystick.addEventListener('touchmove', e => {
+    e.preventDefault();
+    handleJoystick(e, moveStick, (nx, ny) => { moveDir.x = nx; moveDir.y = ny; });
+});
+moveJoystick.addEventListener('touchend', () => {
+    moveStick.style.transform = 'translate(-50%, -50%)';
+    moveDir = { x: 0, y: 0 };
+});
+
+aimZone.addEventListener('touchstart', e => {
+    e.preventDefault();
+    fire();
+});
+
+swapBtn.addEventListener('touchstart', e => {
+    e.preventDefault();
+    currentWeapon = (currentWeapon === 'PISTOL') ? 'AXE' : 'PISTOL';
+    document.getElementById('cur-weapon').innerText = currentWeapon;
+    document.getElementById('cur-weapon').style.color = weapons[currentWeapon].color;
+});
+
+// ПК УПРАВЛЕНИЕ
+window.addEventListener('keydown', e => keys[e.code] = true);
+window.addEventListener('keyup', e => keys[e.code] = false);
+window.addEventListener('mousemove', e => {
+    mouse.x = (e.clientX - w/2) + camera.x;
+    mouse.y = (e.clientY - h/2) + camera.y;
+});
+window.addEventListener('mousedown', fire);
+
+function update() {
+    if (gameState !== 'PLAYING') return;
+
+    camera.x += (player.x - camera.x) * 0.1;
+    camera.y += (player.y - camera.y) * 0.1;
+
+    // Движение (джойстик или клавиатура)
+    let vx = moveDir.x * player.speed;
+    let vy = moveDir.y * player.speed;
+    
+    if (keys['KeyW']) vy = -player.speed;
+    if (keys['KeyS']) vy = player.speed;
+    if (keys['KeyA']) vx = -player.speed;
+    if (keys['KeyD']) vx = player.speed;
+
+    const collision = (x, y, s) => walls.some(w => x+s/2 > w.x && x-s/2 < w.x+w.w && y+s/2 > w.y && y-s/2 < w.y+w.h);
+    if (!collision(player.x + vx, player.y, player.size)) player.x += vx;
+    if (!collision(player.x, player.y + vy, player.size)) player.y += vy;
+
+    // Поворот
+    if (isMobile && (Math.abs(moveDir.x) > 0.1 || Math.abs(moveDir.y) > 0.1)) {
+        player.angle = Math.atan2(moveDir.y, moveDir.x);
+    } else if (!isMobile) {
+        player.angle = Math.atan2(mouse.y - player.y, mouse.x - player.x);
+    }
+
+    enemies.forEach(en => {
+        if (!en.alive) return;
+        const d = Math.hypot(player.x - en.x, player.y - en.y);
+        if (d < 500) {
+            const a = Math.atan2(player.y - en.y, player.x - en.x);
+            en.x += Math.cos(a) * en.speed;
+            en.y += Math.sin(a) * en.speed;
+        }
+        if (d < 25) gameOver();
+    });
+
+    bullets.forEach((b, i) => {
+        b.x += b.vx; b.y += b.vy; b.life--;
+        if (collision(b.x, b.y, 4) || b.life <= 0) bullets.splice(i, 1);
+        enemies.forEach(en => {
+            if (en.alive && Math.hypot(en.x - b.x, en.y - b.y) < 30) { killEnemy(en); bullets.splice(i, 1); }
+        });
+    });
+
+    ammoPickups.forEach((it, i) => {
+        if (Math.hypot(player.x - it.x, player.y - it.y) < 35) {
+            ammo = Math.min(20, ammo + 3);
+            document.getElementById('ammo-count').innerText = ammo;
+            ammoPickups.splice(i, 1);
+        }
+    });
+
+    if (enemies.length > 0 && enemies.every(e => !e.alive)) { enemies = []; spawnWave(); }
+    shakeTime > 0 && shakeTime--;
+    flashAlpha > 0 && (flashAlpha -= 0.05);
+    hueOverlay += 1.5;
+}
+
+function gameLoop() {
+    ctx.fillStyle = '#000'; ctx.fillRect(0, 0, w, h);
+    ctx.save();
+    ctx.translate(w/2, h/2);
+    if (shakeTime > 0) ctx.translate(Math.random()*10-5, Math.random()*10-5);
+    ctx.translate(-camera.x, -camera.y);
+
+    ctx.fillStyle = '#111'; ctx.fillRect(0, 0, 2000, 2000);
+    ctx.fillStyle = 'rgba(200, 0, 0, 0.4)';
+    bloodSpots.forEach(s => { ctx.beginPath(); ctx.arc(s.x, s.y, s.r, 0, 7); ctx.fill(); });
+    ctx.fillStyle = '#333'; walls.forEach(w => ctx.fillRect(w.x, w.y, w.w, w.h));
+    ctx.fillStyle = '#ff0'; ammoPickups.forEach(it => ctx.fillRect(it.x-10, it.y-10, 20, 20));
+
+    enemies.forEach(en => { if (en.alive) { ctx.fillStyle = '#f00'; ctx.fillRect(en.x-15, en.y-15, 30, 30); } });
+    ctx.strokeStyle = '#fff'; ctx.lineWidth = 3;
+    bullets.forEach(b => { ctx.beginPath(); ctx.moveTo(b.x, b.y); ctx.lineTo(b.x - b.vx*2, b.y - b.vy*2); ctx.stroke(); });
+
+    ctx.save();
+    ctx.translate(player.x, player.y); ctx.rotate(player.angle);
+    ctx.fillStyle = player.color; ctx.fillRect(-15, -15, 30, 30);
+    ctx.fillStyle = weapons[currentWeapon].color;
+    if (currentWeapon === 'PISTOL') ctx.fillRect(12, -3, 12, 6);
+    else { ctx.fillRect(5, -2, 20, 4); ctx.fillRect(20, -10, 4, 20); }
+    ctx.restore();
+
+    ctx.restore();
+
+    // Неоновый фильтр
+    ctx.save();
+    ctx.globalCompositeOperation = 'overlay';
+    ctx.fillStyle = `hsla(${hueOverlay}, 75%, 50%, ${0.12 + (shakeTime * 0.015)})`;
+    ctx.fillRect(0, 0, w, h);
+    ctx.restore();
+
+    if (flashAlpha > 0) { ctx.fillStyle = `rgba(255, 255, 255, ${flashAlpha})`; ctx.fillRect(0, 0, w, h); }
+    
+    update();
+    if (gameState === 'PLAYING') requestAnimationFrame(gameLoop);
+}
+
+function gameOver() {
+    gameState = 'DEAD';
+    if (wave > highscore) { highscore = wave; localStorage.setItem('hc_highscore', highscore); }
+    document.getElementById('death-screen').style.display = 'flex';
+    document.getElementById('mobile-controls').style.display = 'none';
+    document.getElementById('final-stats').innerHTML = `ВОЛН: ${wave} <br> РЕКОРД: ${highscore}`;
+}
+</script>
+</body>
+</html>
